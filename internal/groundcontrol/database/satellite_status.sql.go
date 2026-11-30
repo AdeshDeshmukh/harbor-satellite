@@ -90,11 +90,12 @@ func (q *Queries) GetActiveSatellites(ctx context.Context) ([]GetActiveSatellite
 const getLatestArtifacts = `-- name: GetLatestArtifacts :many
 SELECT a.id, a.reference, a.size_bytes, a.created_at
 FROM artifacts a
-WHERE a.id = ANY(
-    (SELECT artifact_ids FROM satellite_status
-     WHERE satellite_id = $1
-     ORDER BY created_at DESC LIMIT 1)
-)
+JOIN (
+    SELECT artifact_ids FROM satellite_status
+    WHERE satellite_id = $1
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1
+) latest ON a.id = ANY(latest.artifact_ids)
 ORDER BY a.reference
 `
 
