@@ -808,6 +808,94 @@ paths:
                 $ref: "#/components/schemas/AppError"
       security:
         - tokenAuth: []
+  /api/images/distribution:
+    get:
+      tags:
+        - satellites
+      summary: Lists images cached across the fleet based on the latest Satellite inventory reports.
+      description: >
+        Fresh complete and partial reports contribute the images they list.
+        A report is stale after three configured heartbeat intervals, or fifteen
+        minutes if the interval is unknown. Unknown and stale reports contribute
+        to coverage totals but do not count toward image availability.
+      operationId: getFleetImageDistribution
+      parameters:
+        - name: group
+          in: query
+          description: Exact group name.
+          schema:
+            type: string
+            maxLength: 255
+        - name: satellite
+          in: query
+          description: Exact Satellite name.
+          schema:
+            type: string
+            maxLength: 255
+        - name: image
+          in: query
+          description: Case-insensitive substring of any reported image reference or digest.
+          schema:
+            type: string
+            maxLength: 512
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 50
+            x-go-type-skip-optional-pointer: false
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+            default: 0
+        - name: format
+          in: query
+          description: CSV exports the same bounded page as the JSON response.
+          schema:
+            type: string
+            enum: [json, csv]
+            default: json
+      responses:
+        "200":
+          description: Fleet image page and inventory coverage. Counts reflect fresh positive reports.
+          headers:
+            X-Has-More:
+              description: Whether another image page is available.
+              schema:
+                type: boolean
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetImageDistributionResponse"
+            text/csv:
+              schema:
+                type: string
+        "400":
+          description: A filter, format, or pagination option is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppError"
+        "401":
+          description: Authorization token is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppError"
+        "500":
+          description: The fleet image page could not be loaded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppError"
+      security:
+        - tokenAuth: []
   "/api/satellites/{satellite}/images":
     get:
       tags:
@@ -1598,6 +1686,64 @@ components:
         tls:
           $ref: "#/components/schemas/TLSConfig"
           x-go-name: TLS
+    FleetImageDistributionResponse:
+      type: object
+      required: [images, coverage, limit, offset, has_more]
+      properties:
+        images:
+          type: array
+          items:
+            $ref: "#/components/schemas/FleetCachedImage"
+        coverage:
+          $ref: "#/components/schemas/FleetInventoryCoverage"
+        limit:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int32
+        has_more:
+          type: boolean
+    FleetCachedImage:
+      type: object
+      required: [reference, digest, satellite_count, satellites, last_seen]
+      properties:
+        reference:
+          type: string
+          description: A reported alias for this repository and digest, chosen in lexical order.
+        digest:
+          type: string
+        satellite_count:
+          type: integer
+          format: int64
+        satellites:
+          type: array
+          items:
+            type: string
+        last_seen:
+          type: string
+          format: date-time
+          description: Most recent heartbeat among the counted reports.
+    FleetInventoryCoverage:
+      type: object
+      description: Coverage of the group and Satellite selection before image filtering.
+      required: [total, complete, partial, stale, unknown]
+      properties:
+        total:
+          type: integer
+          format: int64
+        complete:
+          type: integer
+          format: int64
+        partial:
+          type: integer
+          format: int64
+        stale:
+          type: integer
+          format: int64
+        unknown:
+          type: integer
+          format: int64
     CachedArtifactResponse:
       type: object
       title: CachedArtifactResponse describes an image cached by a satellite.

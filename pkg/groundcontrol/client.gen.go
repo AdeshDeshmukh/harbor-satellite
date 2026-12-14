@@ -115,6 +115,24 @@ func (e SyslogAuditConfigTarget) Valid() bool {
 	}
 }
 
+// Defines values for GetFleetImageDistributionParamsFormat.
+const (
+	Csv  GetFleetImageDistributionParamsFormat = "csv"
+	Json GetFleetImageDistributionParamsFormat = "json"
+)
+
+// Valid indicates whether the value is a known member of the GetFleetImageDistributionParamsFormat enum.
+func (e GetFleetImageDistributionParamsFormat) Valid() bool {
+	switch e {
+	case Csv:
+		return true
+	case Json:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account defines model for Account.
 type Account struct {
 	Name     string `json:"name"`
@@ -253,6 +271,38 @@ type DirectDeliveryConfig struct {
 
 // EmptyResponse defines model for EmptyResponse.
 type EmptyResponse = map[string]interface{}
+
+// FleetCachedImage defines model for FleetCachedImage.
+type FleetCachedImage struct {
+	Digest string `json:"digest"`
+
+	// LastSeen Most recent heartbeat among the counted reports.
+	LastSeen time.Time `json:"last_seen"`
+
+	// Reference A reported alias for this repository and digest, chosen in lexical order.
+	Reference      string   `json:"reference"`
+	SatelliteCount int64    `json:"satellite_count"`
+	Satellites     []string `json:"satellites"`
+}
+
+// FleetImageDistributionResponse defines model for FleetImageDistributionResponse.
+type FleetImageDistributionResponse struct {
+	// Coverage Coverage of the group and Satellite selection before image filtering.
+	Coverage FleetInventoryCoverage `json:"coverage"`
+	HasMore  bool                   `json:"has_more"`
+	Images   []FleetCachedImage     `json:"images"`
+	Limit    int32                  `json:"limit"`
+	Offset   int32                  `json:"offset"`
+}
+
+// FleetInventoryCoverage Coverage of the group and Satellite selection before image filtering.
+type FleetInventoryCoverage struct {
+	Complete int64 `json:"complete"`
+	Partial  int64 `json:"partial"`
+	Stale    int64 `json:"stale"`
+	Total    int64 `json:"total"`
+	Unknown  int64 `json:"unknown"`
+}
 
 // GroupArtifact defines model for GroupArtifact.
 type GroupArtifact struct {
@@ -561,6 +611,26 @@ type ZTRRequest struct {
 	Token string `json:"token"`
 }
 
+// GetFleetImageDistributionParams defines parameters for GetFleetImageDistribution.
+type GetFleetImageDistributionParams struct {
+	// Group Exact group name.
+	Group string `form:"group,omitempty" json:"group,omitempty,omitzero"`
+
+	// Satellite Exact Satellite name.
+	Satellite string `form:"satellite,omitempty" json:"satellite,omitempty,omitzero"`
+
+	// Image Case-insensitive substring of any reported image reference or digest.
+	Image  string `form:"image,omitempty" json:"image,omitempty,omitzero"`
+	Limit  *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset int32  `form:"offset,omitempty" json:"offset,omitempty,omitzero"`
+
+	// Format CSV exports the same bounded page as the JSON response.
+	Format GetFleetImageDistributionParamsFormat `form:"format,omitempty" json:"format,omitempty,omitzero"`
+}
+
+// GetFleetImageDistributionParamsFormat defines parameters for GetFleetImageDistribution.
+type GetFleetImageDistributionParamsFormat string
+
 // ListSpireAgentsParams defines parameters for ListSpireAgents.
 type ListSpireAgentsParams struct {
 	// AttestationType Filters agents by attestation type.
@@ -801,6 +871,13 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/groups/{group}/satellites (the `ListGroupSatellites` operationId).
 	ListGroupSatellites(ctx context.Context, group string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetFleetImageDistribution Lists images cached across the fleet based on the latest Satellite inventory reports.
+	//
+	// Fresh complete and partial reports contribute the images they list. A report is stale after three configured heartbeat intervals, or fifteen minutes if the interval is unknown. Unknown and stale reports contribute to coverage totals but do not count toward image availability.
+	//
+	// Corresponds with GET /api/images/distribution (the `GetFleetImageDistribution` operationId).
+	GetFleetImageDistribution(ctx context.Context, params *GetFleetImageDistributionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// Logout Deletes the current user session.
 	//
@@ -1294,6 +1371,23 @@ func (c *Client) GetGroup(ctx context.Context, group string, reqEditors ...Reque
 // Corresponds with GET /api/groups/{group}/satellites (the `ListGroupSatellites` operationId).
 func (c *Client) ListGroupSatellites(ctx context.Context, group string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListGroupSatellitesRequest(c.Server, group)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetFleetImageDistribution Lists images cached across the fleet based on the latest Satellite inventory reports.
+//
+// Fresh complete and partial reports contribute the images they list. A report is stale after three configured heartbeat intervals, or fifteen minutes if the interval is unknown. Unknown and stale reports contribute to coverage totals but do not count toward image availability.
+//
+// Corresponds with GET /api/images/distribution (the `GetFleetImageDistribution` operationId).
+func (c *Client) GetFleetImageDistribution(ctx context.Context, params *GetFleetImageDistributionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetFleetImageDistributionRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2277,6 +2371,100 @@ func NewListGroupSatellitesRequest(server string, group string) (*http.Request, 
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetFleetImageDistributionRequest constructs an http.Request for the GetFleetImageDistribution method
+func NewGetFleetImageDistributionRequest(server string, params *GetFleetImageDistributionParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/images/distribution")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "group", params.Group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "satellite", params.Satellite, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "image", params.Image, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int32"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "offset", params.Offset, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int32"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "format", params.Format, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -3287,6 +3475,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/groups/{group}/satellites (the `ListGroupSatellites` operationId).
 	ListGroupSatellitesWithResponse(ctx context.Context, group string, reqEditors ...RequestEditorFn) (*ListGroupSatellitesHTTPResponse, error)
+
+	// GetFleetImageDistributionWithResponse Lists images cached across the fleet based on the latest Satellite inventory reports.
+	//
+	// Fresh complete and partial reports contribute the images they list. A report is stale after three configured heartbeat intervals, or fifteen minutes if the interval is unknown. Unknown and stale reports contribute to coverage totals but do not count toward image availability.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/images/distribution (the `GetFleetImageDistribution` operationId).
+	GetFleetImageDistributionWithResponse(ctx context.Context, params *GetFleetImageDistributionParams, reqEditors ...RequestEditorFn) (*GetFleetImageDistributionHTTPResponse, error)
 
 	// LogoutWithResponse Deletes the current user session.
 	//
@@ -4320,6 +4517,75 @@ func (r ListGroupSatellitesHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListGroupSatellitesHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetFleetImageDistributionHTTPResponse200Headers the declared response headers of an HTTP 200 response for GetFleetImageDistribution
+type GetFleetImageDistributionHTTPResponse200Headers struct {
+	XHasMore bool
+}
+
+type GetFleetImageDistributionHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *FleetImageDistributionResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *AppError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *AppError
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *AppError
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetFleetImageDistributionHTTPResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetFleetImageDistributionHTTPResponse) GetJSON200() *FleetImageDistributionResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetFleetImageDistributionHTTPResponse) GetJSON400() *AppError {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r GetFleetImageDistributionHTTPResponse) GetJSON401() *AppError {
+	return r.JSON401
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r GetFleetImageDistributionHTTPResponse) GetJSON500() *AppError {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetFleetImageDistributionHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetFleetImageDistributionHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetFleetImageDistributionHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetFleetImageDistributionHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -6033,6 +6299,21 @@ func (c *ClientWithResponses) ListGroupSatellitesWithResponse(ctx context.Contex
 	return ParseListGroupSatellitesHTTPResponse(rsp)
 }
 
+// GetFleetImageDistributionWithResponse Lists images cached across the fleet based on the latest Satellite inventory reports.
+//
+// Fresh complete and partial reports contribute the images they list. A report is stale after three configured heartbeat intervals, or fifteen minutes if the interval is unknown. Unknown and stale reports contribute to coverage totals but do not count toward image availability.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/images/distribution (the `GetFleetImageDistribution` operationId).
+func (c *ClientWithResponses) GetFleetImageDistributionWithResponse(ctx context.Context, params *GetFleetImageDistributionParams, reqEditors ...RequestEditorFn) (*GetFleetImageDistributionHTTPResponse, error) {
+	rsp, err := c.GetFleetImageDistribution(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetFleetImageDistributionHTTPResponse(rsp)
+}
+
 // LogoutWithResponse Deletes the current user session.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -7065,6 +7346,69 @@ func ParseListGroupSatellitesHTTPResponse(rsp *http.Response) (*ListGroupSatelli
 		}
 		response.JSON500 = &dest
 
+	}
+
+	return response, nil
+}
+
+// ParseGetFleetImageDistributionHTTPResponse parses an HTTP response from a GetFleetImageDistributionWithResponse call
+func ParseGetFleetImageDistributionHTTPResponse(rsp *http.Response) (*GetFleetImageDistributionHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetFleetImageDistributionHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FleetImageDistributionResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest AppError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest AppError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest AppError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case rsp.StatusCode == 200:
+		// Content-type (text/csv) unsupported
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetFleetImageDistributionHTTPResponse200Headers
+		if values := rsp.Header.Values("X-Has-More"); len(values) > 0 {
+			var value bool
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Has-More", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHasMore = value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
