@@ -2372,6 +2372,16 @@ components:
           items:
             $ref: "#/components/schemas/CachedImageReport"
           x-go-name: CachedImages
+          x-omitempty: false
+          x-omitzero: true
+        cached_images_status:
+          type: string
+          enum: [complete, partial]
+          description: >
+            Coverage of cached_images for the reporting store. A complete report
+            may contain an empty array. Missing entries in a partial report are
+            unknown. Omit this field when inventory coverage is unknown.
+          x-go-name: CachedImagesStatus
         cpu_percent:
           type: number
           format: double

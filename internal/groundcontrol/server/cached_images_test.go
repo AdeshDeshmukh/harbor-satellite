@@ -150,7 +150,7 @@ func TestSyncHandler_NoCachedImages(t *testing.T) {
 	)
 	mock.ExpectQuery("INSERT INTO satellite_status").
 		WithArgs(int32(1), "", nil, nil, "0.00", int64(0), int64(0), int64(0), int32(0),
-			serverReceiveTime{since: time.Now()}, pq.Array([]int32(nil))).
+			serverReceiveTime{since: time.Now()}, pq.Array([]int32(nil)), nil).
 		WillReturnRows(statusRows)
 
 	mock.ExpectExec("UPDATE satellites SET last_seen").WillReturnResult(sqlmock.NewResult(0, 1))
@@ -424,4 +424,32 @@ func TestCachedImageJSON(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, string(data), "cached_images")
 	})
+}
+
+func TestValidateCachedInventory(t *testing.T) {
+	const ref = "team/app:latest@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	valid := CachedImageReport{Reference: ref, SizeBytes: 123}
+	empty := []CachedImageReport{}
+	for _, tc := range []struct {
+		name    string
+		request SatelliteStatusRequest
+		wantErr string
+	}{
+		{name: "complete empty", request: SatelliteStatusRequest{CachedImagesStatus: Complete, CachedImages: empty}},
+		{name: "partial", request: SatelliteStatusRequest{CachedImagesStatus: Partial, CachedImages: []CachedImageReport{valid}}},
+		{name: "legacy body", request: SatelliteStatusRequest{CachedImages: []CachedImageReport{{Reference: "legacy:latest"}}}},
+		{name: "omitted array", request: SatelliteStatusRequest{CachedImagesStatus: Complete}, wantErr: "must be an array"},
+		{name: "unknown status", request: SatelliteStatusRequest{CachedImagesStatus: "invalid", CachedImages: empty}, wantErr: "invalid cached_images_status"},
+		{name: "invalid digest", request: SatelliteStatusRequest{CachedImagesStatus: Partial, CachedImages: []CachedImageReport{{Reference: "team/app:latest"}}}, wantErr: "invalid cached image"},
+		{name: "duplicate reference", request: SatelliteStatusRequest{CachedImagesStatus: Complete, CachedImages: []CachedImageReport{valid, valid}}, wantErr: "duplicate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateCachedInventory(tc.request)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }

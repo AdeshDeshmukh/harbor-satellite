@@ -101,7 +101,7 @@ func (s *Satellite) Run(ctx context.Context) error {
 	stateScheduler.Start(ctx)
 
 	// Create status report scheduler with pending CRI results
-	statusReportProcess := state.NewStatusReportingProcess(s.cm, s.eventscheduler)
+	statusReportProcess := state.NewStatusReportingProcess(s.cm, s.eventscheduler, s.localStore)
 	if len(s.criResults) > 0 {
 		statusReportProcess.SetPendingCRIResults(s.criResults)
 	}

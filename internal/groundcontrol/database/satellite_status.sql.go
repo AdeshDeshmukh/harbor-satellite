@@ -258,13 +258,21 @@ func (q *Queries) GetStaleSatellites(ctx context.Context) ([]GetStaleSatellitesR
 }
 
 const insertSatelliteStatus = `-- name: InsertSatelliteStatus :one
-INSERT INTO satellite_status (
-    satellite_id, activity, latest_state_digest, latest_config_digest,
-    cpu_percent, memory_used_bytes, storage_used_bytes,
-    last_sync_duration_ms, image_count, reported_at, artifact_ids
+WITH inserted_status AS (
+    INSERT INTO satellite_status (
+        satellite_id, activity, latest_state_digest, latest_config_digest,
+        cpu_percent, memory_used_bytes, storage_used_bytes,
+        last_sync_duration_ms, image_count, reported_at, artifact_ids
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    RETURNING id, satellite_id, activity, latest_state_digest, latest_config_digest, cpu_percent, memory_used_bytes, storage_used_bytes, last_sync_duration_ms, image_count, reported_at, created_at, artifact_ids
+), inserted_inventory AS (
+    INSERT INTO satellite_inventory_reports (status_id, coverage)
+    SELECT id, $12::TEXT
+    FROM inserted_status
+    WHERE $12::TEXT IS NOT NULL
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id, satellite_id, activity, latest_state_digest, latest_config_digest, cpu_percent, memory_used_bytes, storage_used_bytes, last_sync_duration_ms, image_count, reported_at, created_at, artifact_ids
+SELECT id, satellite_id, activity, latest_state_digest, latest_config_digest, cpu_percent, memory_used_bytes, storage_used_bytes, last_sync_duration_ms, image_count, reported_at, created_at, artifact_ids FROM inserted_status
 `
 
 type InsertSatelliteStatusParams struct {
@@ -279,9 +287,26 @@ type InsertSatelliteStatusParams struct {
 	ImageCount         sql.NullInt32
 	ReportedAt         time.Time
 	ArtifactIds        []int32
+	CachedImagesStatus sql.NullString
 }
 
-func (q *Queries) InsertSatelliteStatus(ctx context.Context, arg InsertSatelliteStatusParams) (SatelliteStatus, error) {
+type InsertSatelliteStatusRow struct {
+	ID                 int32
+	SatelliteID        int32
+	Activity           string
+	LatestStateDigest  sql.NullString
+	LatestConfigDigest sql.NullString
+	CpuPercent         sql.NullString
+	MemoryUsedBytes    sql.NullInt64
+	StorageUsedBytes   sql.NullInt64
+	LastSyncDurationMs sql.NullInt64
+	ImageCount         sql.NullInt32
+	ReportedAt         time.Time
+	CreatedAt          time.Time
+	ArtifactIds        []int32
+}
+
+func (q *Queries) InsertSatelliteStatus(ctx context.Context, arg InsertSatelliteStatusParams) (InsertSatelliteStatusRow, error) {
 	row := q.db.QueryRowContext(ctx, insertSatelliteStatus,
 		arg.SatelliteID,
 		arg.Activity,
@@ -294,8 +319,9 @@ func (q *Queries) InsertSatelliteStatus(ctx context.Context, arg InsertSatellite
 		arg.ImageCount,
 		arg.ReportedAt,
 		pq.Array(arg.ArtifactIds),
+		arg.CachedImagesStatus,
 	)
-	var i SatelliteStatus
+	var i InsertSatelliteStatusRow
 	err := row.Scan(
 		&i.ID,
 		&i.SatelliteID,

@@ -58,6 +58,24 @@ func (e SPIFFESatelliteRegistrationRequestAttestationMethod) Valid() bool {
 	}
 }
 
+// Defines values for SatelliteStatusRequestCachedImagesStatus.
+const (
+	Complete SatelliteStatusRequestCachedImagesStatus = "complete"
+	Partial  SatelliteStatusRequestCachedImagesStatus = "partial"
+)
+
+// Valid indicates whether the value is a known member of the SatelliteStatusRequestCachedImagesStatus enum.
+func (e SatelliteStatusRequestCachedImagesStatus) Valid() bool {
+	switch e {
+	case Complete:
+		return true
+	case Partial:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SyslogAuditConfigNetwork.
 const (
 	Tcp SyslogAuditConfigNetwork = "tcp"
@@ -424,19 +442,25 @@ type SatelliteStateArtifact struct {
 
 // SatelliteStatusRequest defines model for SatelliteStatusRequest.
 type SatelliteStatusRequest struct {
-	Activity            string              `json:"activity,omitempty,omitzero"`
-	CachedImages        []CachedImageReport `json:"cached_images,omitempty,omitzero"`
-	CPUPercent          float64             `json:"cpu_percent,omitempty,omitzero"`
-	ImageCount          int32               `json:"image_count,omitempty,omitzero"`
-	LastSyncDurationMs  int64               `json:"last_sync_duration_ms,omitempty,omitzero"`
-	LatestConfigDigest  string              `json:"latest_config_digest,omitempty,omitzero"`
-	LatestStateDigest   string              `json:"latest_state_digest,omitempty,omitzero"`
-	MemoryUsedBytes     int64               `json:"memory_used_bytes,omitempty,omitzero"`
-	Name                string              `json:"name,omitempty,omitzero"`
-	RequestCreatedTime  time.Time           `json:"request_created_time,omitempty,omitzero"`
-	StateReportInterval string              `json:"state_report_interval,omitempty,omitzero"`
-	StorageUsedBytes    int64               `json:"storage_used_bytes,omitempty,omitzero"`
+	Activity     string              `json:"activity,omitempty,omitzero"`
+	CachedImages []CachedImageReport `json:"cached_images,omitzero"`
+
+	// CachedImagesStatus Coverage of cached_images for the reporting store. A complete report may contain an empty array. Missing entries in a partial report are unknown. Omit this field when inventory coverage is unknown.
+	CachedImagesStatus  SatelliteStatusRequestCachedImagesStatus `json:"cached_images_status,omitempty,omitzero"`
+	CPUPercent          float64                                  `json:"cpu_percent,omitempty,omitzero"`
+	ImageCount          int32                                    `json:"image_count,omitempty,omitzero"`
+	LastSyncDurationMs  int64                                    `json:"last_sync_duration_ms,omitempty,omitzero"`
+	LatestConfigDigest  string                                   `json:"latest_config_digest,omitempty,omitzero"`
+	LatestStateDigest   string                                   `json:"latest_state_digest,omitempty,omitzero"`
+	MemoryUsedBytes     int64                                    `json:"memory_used_bytes,omitempty,omitzero"`
+	Name                string                                   `json:"name,omitempty,omitzero"`
+	RequestCreatedTime  time.Time                                `json:"request_created_time,omitempty,omitzero"`
+	StateReportInterval string                                   `json:"state_report_interval,omitempty,omitzero"`
+	StorageUsedBytes    int64                                    `json:"storage_used_bytes,omitempty,omitzero"`
 }
+
+// SatelliteStatusRequestCachedImagesStatus Coverage of cached_images for the reporting store. A complete report may contain an empty array. Missing entries in a partial report are unknown. Omit this field when inventory coverage is unknown.
+type SatelliteStatusRequestCachedImagesStatus string
 
 // SatelliteStatusResponse defines model for SatelliteStatusResponse.
 type SatelliteStatusResponse struct {

@@ -73,6 +73,11 @@ type SatelliteGroup struct {
 	GroupID     int32
 }
 
+type SatelliteInventoryReport struct {
+	StatusID int32
+	Coverage string
+}
+
 type SatelliteStatus struct {
 	ID                 int32
 	SatelliteID        int32

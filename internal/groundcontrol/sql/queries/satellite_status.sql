@@ -1,11 +1,19 @@
 -- name: InsertSatelliteStatus :one
-INSERT INTO satellite_status (
-    satellite_id, activity, latest_state_digest, latest_config_digest,
-    cpu_percent, memory_used_bytes, storage_used_bytes,
-    last_sync_duration_ms, image_count, reported_at, artifact_ids
+WITH inserted_status AS (
+    INSERT INTO satellite_status (
+        satellite_id, activity, latest_state_digest, latest_config_digest,
+        cpu_percent, memory_used_bytes, storage_used_bytes,
+        last_sync_duration_ms, image_count, reported_at, artifact_ids
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    RETURNING *
+), inserted_inventory AS (
+    INSERT INTO satellite_inventory_reports (status_id, coverage)
+    SELECT id, sqlc.narg(cached_images_status)::TEXT
+    FROM inserted_status
+    WHERE sqlc.narg(cached_images_status)::TEXT IS NOT NULL
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING *;
+SELECT * FROM inserted_status;
 
 -- name: UpdateSatelliteLastSeen :exec
 UPDATE satellites SET last_seen = NOW(), heartbeat_interval = $2 WHERE id = $1;

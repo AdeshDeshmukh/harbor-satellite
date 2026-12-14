@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/container-registry/harbor-satellite/internal/shared/inventory"
 	"github.com/container-registry/harbor-satellite/internal/shared/logger"
 	"github.com/container-registry/harbor-satellite/pkg/config"
 	"github.com/shirou/gopsutil/v3/cpu"
@@ -15,18 +16,19 @@ import (
 )
 
 type StatusReportParams struct {
-	Name                string        `json:"name"`
-	Activity            string        `json:"activity"`
-	StateReportInterval string        `json:"state_report_interval"`
-	LatestStateDigest   string        `json:"latest_state_digest"`
-	LatestConfigDigest  string        `json:"latest_config_digest"`
-	MemoryUsedBytes     uint64        `json:"memory_used_bytes"`
-	StorageUsedBytes    uint64        `json:"storage_used_bytes"`
-	CPUPercent          float64       `json:"cpu_percent"`
-	RequestCreatedTime  time.Time     `json:"request_created_time"`
-	LastSyncDurationMs  int64         `json:"last_sync_duration_ms"`
-	ImageCount          int           `json:"image_count"`
-	CachedImages        []CachedImage `json:"cached_images,omitempty"`
+	Name                string            `json:"name"`
+	Activity            string            `json:"activity"`
+	StateReportInterval string            `json:"state_report_interval"`
+	LatestStateDigest   string            `json:"latest_state_digest"`
+	LatestConfigDigest  string            `json:"latest_config_digest"`
+	MemoryUsedBytes     uint64            `json:"memory_used_bytes"`
+	StorageUsedBytes    uint64            `json:"storage_used_bytes"`
+	CPUPercent          float64           `json:"cpu_percent"`
+	RequestCreatedTime  time.Time         `json:"request_created_time"`
+	LastSyncDurationMs  int64             `json:"last_sync_duration_ms"`
+	ImageCount          int               `json:"image_count"`
+	CachedImages        []inventory.Image `json:"cached_images,omitzero"`
+	CachedImagesStatus  string            `json:"cached_images_status,omitempty"`
 }
 
 func collectStatusReportParams(ctx context.Context, req *StatusReportParams, cfg config.MetricsConfig, registryURL string, insecure bool) {
@@ -46,7 +48,7 @@ func collectStatusReportParams(ctx context.Context, req *StatusReportParams, cfg
 		cached, err := collectCachedImages(ctx, registryURL, insecure)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to collect cached images")
-		} else {
+		} else if len(cached) > 0 {
 			req.CachedImages = cached
 			req.ImageCount = len(cached)
 		}
