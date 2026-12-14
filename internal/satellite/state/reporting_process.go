@@ -13,6 +13,8 @@ import (
 
 	runtime "github.com/container-registry/harbor-satellite/internal/satellite/container_runtime"
 	"github.com/container-registry/harbor-satellite/internal/satellite/events"
+	"github.com/container-registry/harbor-satellite/internal/satellite/store"
+	"github.com/container-registry/harbor-satellite/internal/shared/inventory"
 	"github.com/container-registry/harbor-satellite/internal/shared/logger"
 	"github.com/container-registry/harbor-satellite/internal/shared/spiffe"
 	"github.com/container-registry/harbor-satellite/internal/shared/utils"
@@ -22,26 +24,36 @@ import (
 const StatusReportRoute = "satellites/sync"
 
 type StatusReportingProcess struct {
-	name           string
-	isRunning      bool
-	mu             *sync.Mutex
-	cm             *config.ConfigManager
-	spiffeClient   *spiffe.Client
-	pendingCRI     []runtime.CRIConfigResult
-	eventScheduler *events.EventScheduler
-	criReported    bool
+	name            string
+	isRunning       bool
+	mu              *sync.Mutex
+	cm              *config.ConfigManager
+	spiffeClient    *spiffe.Client
+	pendingCRI      []runtime.CRIConfigResult
+	eventScheduler  *events.EventScheduler
+	criReported     bool
+	inventory       inventorySource
+	inventoryCursor string
+}
+
+type inventorySource interface {
+	Inventory(ctx context.Context, after string) (store.InventorySnapshot, error)
 }
 
 type StatusReportResponse struct {
 	Events []string `json:"events"`
 }
 
-func NewStatusReportingProcess(cm *config.ConfigManager, eventScheduler *events.EventScheduler) *StatusReportingProcess {
+func NewStatusReportingProcess(cm *config.ConfigManager, eventScheduler *events.EventScheduler, localStore store.Store) *StatusReportingProcess {
 	p := &StatusReportingProcess{
 		name:           config.StatusReportJobName,
 		mu:             &sync.Mutex{},
 		cm:             cm,
 		eventScheduler: eventScheduler,
+	}
+
+	if source, ok := localStore.(inventorySource); ok {
+		p.inventory = source
 	}
 
 	if cm.IsSPIFFEEnabled() {
@@ -103,11 +115,16 @@ func (s *StatusReportingProcess) Execute(ctx context.Context) error {
 	s.mu.Unlock()
 
 	var registryURL string
-	if s.cm.GetOwnRegistry() {
+	ownRegistry := s.cm.GetOwnRegistry()
+	if ownRegistry {
 		registryURL = utils.FormatRegistryURL(s.cm.GetLocalRegistryURL())
 	}
 	insecure := s.cm.UseUnsecure()
 	collectStatusReportParams(ctx, req, metricsCfg, registryURL, insecure)
+	var nextCursor string
+	if !ownRegistry && s.inventory != nil {
+		nextCursor = s.collectInventory(ctx, req)
+	}
 
 	log.Info().Msg("Sending Status Report")
 	groundControlURL := s.cm.ResolveGroundControlURL()
@@ -116,6 +133,12 @@ func (s *StatusReportingProcess) Execute(ctx context.Context) error {
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to send status report")
 		return err
+	}
+
+	if nextCursor != "" {
+		s.mu.Lock()
+		s.inventoryCursor = nextCursor
+		s.mu.Unlock()
 	}
 
 	log.Info().Msgf("Received report: %v", *resp)
@@ -136,6 +159,29 @@ func (s *StatusReportingProcess) Execute(ctx context.Context) error {
 
 	log.Info().Str("satellite", satelliteName).Msg("Status report sent successfully")
 	return nil
+}
+
+func (s *StatusReportingProcess) collectInventory(ctx context.Context, req *StatusReportParams) string {
+	s.mu.Lock()
+	cursor := s.inventoryCursor
+	s.mu.Unlock()
+
+	// A slow inventory scan must leave time for the heartbeat itself.
+	scanCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	snapshot, err := s.inventory.Inventory(scanCtx, cursor)
+	if err != nil {
+		logger.FromContext(ctx).Warn().Err(err).Msg("Failed to collect local OCI inventory")
+		return ""
+	}
+
+	req.CachedImages = snapshot.Images
+	req.CachedImagesStatus = inventory.Partial
+	if snapshot.Complete {
+		req.CachedImagesStatus = inventory.Complete
+		req.ImageCount = len(snapshot.Images)
+	}
+	return snapshot.Cursor
 }
 
 // formatCRIActivity formats CRI config results into a structured string for the Activity field.

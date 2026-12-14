@@ -14,6 +14,7 @@ import (
 	"github.com/container-registry/harbor-satellite/internal/groundcontrol/spiffe"
 	"github.com/container-registry/harbor-satellite/internal/groundcontrol/utils"
 	"github.com/container-registry/harbor-satellite/internal/shared/env"
+	"github.com/container-registry/harbor-satellite/internal/shared/inventory"
 	auditlog "github.com/container-registry/harbor-satellite/internal/shared/logger"
 )
 
@@ -616,6 +617,11 @@ func (s *Server) SyncSatellite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := validateCachedInventory(req); err != nil {
+		HandleAppError(w, &AppError{Message: err.Error(), Code: http.StatusBadRequest})
+		return
+	}
+
 	// Check SPIFFE identity first for dual auth
 	var satelliteName string
 	if name, ok := spiffe.GetSatelliteName(r.Context()); ok {
@@ -668,6 +674,9 @@ func (s *Server) SyncSatellite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var artifactIDs []int32
+	if req.CachedImagesStatus != "" {
+		artifactIDs = []int32{}
+	}
 	if len(req.CachedImages) > 0 {
 		refs := make([]string, len(req.CachedImages))
 		sizes := make([]int64, len(req.CachedImages))
@@ -693,11 +702,25 @@ func (s *Server) SyncSatellite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if req.CachedImagesStatus != "" && len(artifacts) != len(refs) {
+			HandleAppError(w, &AppError{Message: "failed to resolve inventory artifacts", Code: http.StatusInternalServerError})
+			return
+		}
+
 		artifactIDs = make([]int32, len(artifacts))
 		for i, a := range artifacts {
 			artifactIDs[i] = a.ID
 		}
 		log.Printf("Stored %d artifacts for satellite %s", len(artifactIDs), satelliteName)
+	}
+
+	imageCount := toNullInt32(req.ImageCount)
+	switch req.CachedImagesStatus {
+	case inventory.Complete:
+		imageCount = toNullInt32(int32(len(artifactIDs)))
+	case inventory.Partial:
+		// The sample does not establish the size of the full inventory.
+		imageCount = sql.NullInt32{}
 	}
 
 	_, err = s.dbQueries.InsertSatelliteStatus(r.Context(), database.InsertSatelliteStatusParams{
@@ -709,9 +732,10 @@ func (s *Server) SyncSatellite(w http.ResponseWriter, r *http.Request) {
 		MemoryUsedBytes:    toNullInt64(req.MemoryUsedBytes),
 		StorageUsedBytes:   toNullInt64(req.StorageUsedBytes),
 		LastSyncDurationMs: toNullInt64(req.LastSyncDurationMs),
-		ImageCount:         toNullInt32(req.ImageCount),
+		ImageCount:         imageCount,
 		ReportedAt:         reportedAt,
 		ArtifactIds:        artifactIDs,
+		CachedImagesStatus: toNullString(string(req.CachedImagesStatus)),
 	})
 	if err != nil {
 		log.Printf("Failed to insert status: %v", err)
@@ -730,6 +754,35 @@ func (s *Server) SyncSatellite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	WriteJSONResponse(w, http.StatusOK, resp)
+}
+
+func validateCachedInventory(req SatelliteStatusRequest) error {
+	switch req.CachedImagesStatus {
+	case "":
+		// Older Satellites and external stores report with unknown coverage.
+		return nil
+	case inventory.Complete, inventory.Partial:
+	default:
+		return fmt.Errorf("invalid cached_images_status")
+	}
+	if req.CachedImages == nil {
+		return fmt.Errorf("cached_images must be an array when coverage is specified")
+	}
+	if len(req.CachedImages) > inventory.MaxImages {
+		return fmt.Errorf("cached_images exceeds %d images", inventory.MaxImages)
+	}
+
+	seen := make(map[string]struct{}, len(req.CachedImages))
+	for _, image := range req.CachedImages {
+		if image.SizeBytes < 0 || !inventory.ValidReference(image.Reference) {
+			return fmt.Errorf("invalid cached image")
+		}
+		if _, ok := seen[image.Reference]; ok {
+			return fmt.Errorf("duplicate cached image reference")
+		}
+		seen[image.Reference] = struct{}{}
+	}
+	return nil
 }
 
 func (s *Server) GetSatelliteStatus(w http.ResponseWriter, r *http.Request, satelliteName string) {
