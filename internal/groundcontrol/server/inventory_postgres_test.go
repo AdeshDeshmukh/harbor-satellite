@@ -188,7 +188,7 @@ func inventoryTestDB(t *testing.T) *sql.Tx {
 	_, err = tx.ExecContext(ctx, "SET LOCAL search_path TO "+schema)
 	require.NoError(t, err)
 
-	for _, name := range []string{"001_satellites", "004_robot_accounts", "008_satellite_status", "009_satellites_last_seen", "015_artifacts", "016_cached_images_status"} {
+	for _, name := range []string{"001_satellites", "002_groups", "003_satellite_groups", "004_robot_accounts", "008_satellite_status", "009_satellites_last_seen", "010_users", "012_sessions", "015_artifacts", "016_cached_images_status"} {
 		migration, err := migrations.Schema.ReadFile("schema/" + name + ".sql")
 		require.NoError(t, err)
 		up, _, _ := strings.Cut(string(migration), "-- +goose Down")

@@ -111,6 +111,24 @@ func (e SyslogAuditConfigTarget) Valid() bool {
 	}
 }
 
+// Defines values for GetFleetImageDistributionParamsFormat.
+const (
+	Csv  GetFleetImageDistributionParamsFormat = "csv"
+	Json GetFleetImageDistributionParamsFormat = "json"
+)
+
+// Valid indicates whether the value is a known member of the GetFleetImageDistributionParamsFormat enum.
+func (e GetFleetImageDistributionParamsFormat) Valid() bool {
+	switch e {
+	case Csv:
+		return true
+	case Json:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account defines model for Account.
 type Account struct {
 	Name     string `json:"name"`
@@ -249,6 +267,38 @@ type DirectDeliveryConfig struct {
 
 // EmptyResponse defines model for EmptyResponse.
 type EmptyResponse = map[string]interface{}
+
+// FleetCachedImage defines model for FleetCachedImage.
+type FleetCachedImage struct {
+	Digest string `json:"digest"`
+
+	// LastSeen Most recent heartbeat among the counted reports.
+	LastSeen time.Time `json:"last_seen"`
+
+	// Reference A reported alias for this repository and digest, chosen in lexical order.
+	Reference      string   `json:"reference"`
+	SatelliteCount int64    `json:"satellite_count"`
+	Satellites     []string `json:"satellites"`
+}
+
+// FleetImageDistributionResponse defines model for FleetImageDistributionResponse.
+type FleetImageDistributionResponse struct {
+	// Coverage Coverage of the group and Satellite selection before image filtering.
+	Coverage FleetInventoryCoverage `json:"coverage"`
+	HasMore  bool                   `json:"has_more"`
+	Images   []FleetCachedImage     `json:"images"`
+	Limit    int32                  `json:"limit"`
+	Offset   int32                  `json:"offset"`
+}
+
+// FleetInventoryCoverage Coverage of the group and Satellite selection before image filtering.
+type FleetInventoryCoverage struct {
+	Complete int64 `json:"complete"`
+	Partial  int64 `json:"partial"`
+	Stale    int64 `json:"stale"`
+	Total    int64 `json:"total"`
+	Unknown  int64 `json:"unknown"`
+}
 
 // GroupArtifact defines model for GroupArtifact.
 type GroupArtifact struct {
@@ -557,6 +607,26 @@ type ZTRRequest struct {
 	Token string `json:"token"`
 }
 
+// GetFleetImageDistributionParams defines parameters for GetFleetImageDistribution.
+type GetFleetImageDistributionParams struct {
+	// Group Exact group name.
+	Group string `form:"group,omitempty" json:"group,omitempty,omitzero"`
+
+	// Satellite Exact Satellite name.
+	Satellite string `form:"satellite,omitempty" json:"satellite,omitempty,omitzero"`
+
+	// Image Case-insensitive substring of any reported image reference or digest.
+	Image  string `form:"image,omitempty" json:"image,omitempty,omitzero"`
+	Limit  *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset int32  `form:"offset,omitempty" json:"offset,omitempty,omitzero"`
+
+	// Format CSV exports the same bounded page as the JSON response.
+	Format GetFleetImageDistributionParamsFormat `form:"format,omitempty" json:"format,omitempty,omitzero"`
+}
+
+// GetFleetImageDistributionParamsFormat defines parameters for GetFleetImageDistribution.
+type GetFleetImageDistributionParamsFormat string
+
 // ListSpireAgentsParams defines parameters for ListSpireAgents.
 type ListSpireAgentsParams struct {
 	// AttestationType Filters agents by attestation type.
@@ -646,6 +716,9 @@ type ServerInterface interface {
 	// ListGroupSatellites Lists satellites attached to a group.
 	// (GET /api/groups/{group}/satellites)
 	ListGroupSatellites(w http.ResponseWriter, r *http.Request, group string)
+	// GetFleetImageDistribution Lists images cached across the fleet based on the latest Satellite inventory reports.
+	// (GET /api/images/distribution)
+	GetFleetImageDistribution(w http.ResponseWriter, r *http.Request, params GetFleetImageDistributionParams)
 	// Logout Deletes the current user session.
 	// (POST /api/logout)
 	Logout(w http.ResponseWriter, r *http.Request)
@@ -974,6 +1047,104 @@ func (siw *ServerInterfaceWrapper) ListGroupSatellites(w http.ResponseWriter, r 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListGroupSatellites(w, r, group)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetFleetImageDistribution operation middleware
+func (siw *ServerInterfaceWrapper) GetFleetImageDistribution(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetFleetImageDistributionParams
+
+	// ------------- Optional query parameter "group" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "satellite" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "satellite", r.URL.Query(), &params.Satellite, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "satellite"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "satellite", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "image" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "image", r.URL.Query(), &params.Image, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "image"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "image", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "format" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "format", r.URL.Query(), &params.Format, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "format"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "format", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetFleetImageDistribution(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1576,6 +1747,8 @@ func HandlerWithOptions(si ServerInterface, options GorillaServerOptions) http.H
 	r.HandleFunc(options.BaseURL+"/api/satellites/{satellite}", wrapper.DeleteSatellite).Methods(http.MethodDelete)
 
 	r.HandleFunc(options.BaseURL+"/api/satellites/{satellite}", wrapper.GetSatellite).Methods(http.MethodGet)
+
+	r.HandleFunc(options.BaseURL+"/api/images/distribution", wrapper.GetFleetImageDistribution).Methods(http.MethodGet)
 
 	r.HandleFunc(options.BaseURL+"/api/satellites/{satellite}/images", wrapper.GetCachedImages).Methods(http.MethodGet)
 
