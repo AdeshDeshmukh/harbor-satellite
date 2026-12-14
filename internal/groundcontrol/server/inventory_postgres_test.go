@@ -60,31 +60,21 @@ func TestSyncInventoryPostgres(t *testing.T) {
 			srv.SyncSatellite(resp, httptest.NewRequest(http.MethodPost, "/api/satellites/sync", strings.NewReader(body)))
 			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 
-			var coverage sql.NullString
-			var imageCount sql.NullInt32
-			var ids []int32
-			var refs []string
-			err := tx.QueryRowContext(t.Context(), `
-				SELECT i.coverage, ss.image_count, ss.artifact_ids, ARRAY(SELECT reference FROM artifacts WHERE id = ANY(ss.artifact_ids))
-				FROM satellite_status ss JOIN satellites s ON s.id = ss.satellite_id
-				LEFT JOIN satellite_inventory_reports i ON i.status_id = ss.id
-				WHERE s.name = $1 ORDER BY ss.id DESC LIMIT 1`, tc.sat).Scan(&coverage, &imageCount, pq.Array(&ids), pq.Array(&refs))
-			require.NoError(t, err)
-			require.Equal(t, sql.NullString{String: tc.coverage, Valid: tc.coverage != ""}, coverage)
+			report := latestInventoryReport(t, tx, tc.sat)
+			require.Equal(t, sql.NullString{String: tc.coverage, Valid: tc.coverage != ""}, report.coverage)
 			switch tc.coverage {
 			case "partial":
-				require.False(t, imageCount.Valid)
+				require.False(t, report.imageCount.Valid)
 			case "complete":
-				require.Equal(t, sql.NullInt32{Valid: true, Int32: int32(len(refs))}, imageCount)
+				require.Equal(t, sql.NullInt32{Valid: true, Int32: int32(len(report.refs))}, report.imageCount)
 			}
 			switch {
 			case tc.image:
-				require.Equal(t, []string{ref}, refs)
+				require.Equal(t, []string{ref}, report.refs)
 			case tc.empty:
-				require.NotNil(t, ids)
-				require.Empty(t, ids)
+				require.Equal(t, []int32{}, report.ids)
 			default:
-				require.Nil(t, ids)
+				require.Nil(t, report.ids)
 			}
 		})
 	}
@@ -117,10 +107,13 @@ func TestOCIInventoryTwoSatelliteHeartbeatsPostgres(t *testing.T) {
 	remote, err := store.NewRegistryStore(store.RegistryOptions{Endpoint: source.URL, PlainHTTP: true})
 	require.NoError(t, err)
 
+	artifact := store.Artifact{Name: "team/app", Tag: "latest"}
+	var firstStore *store.OCIStore
+	var firstReporter *state.StatusReportingProcess
 	for _, name := range []string{"edge-one", "edge-two"} {
 		local, err := store.NewOCIStore(t.TempDir())
 		require.NoError(t, err)
-		require.NoError(t, local.Replicate(ctx, remote, []store.Artifact{{Name: "team/app", Tag: "latest"}}))
+		require.NoError(t, local.Replicate(ctx, remote, []store.Artifact{artifact}))
 		dir := t.TempDir()
 		cm, err := config.NewConfigManager(filepath.Join(dir, "config.json"), filepath.Join(dir, "prev.json"),
 			"test-token", heartbeat.URL, false, &config.Config{
@@ -128,19 +121,47 @@ func TestOCIInventoryTwoSatelliteHeartbeatsPostgres(t *testing.T) {
 				AppConfig:   config.AppConfig{GroundControlURL: config.URL(heartbeat.URL), HeartbeatInterval: "@every 30s", UseUnsecure: true},
 			})
 		require.NoError(t, err)
-		require.NoError(t, state.NewStatusReportingProcess(cm, nil, local).Execute(ctx))
+		reporter := state.NewStatusReportingProcess(cm, nil, local)
+		require.NoError(t, reporter.Execute(ctx))
+		if name == "edge-one" {
+			firstStore, firstReporter = local, reporter
+		}
 	}
 
-	var names []string
-	err = tx.QueryRowContext(ctx, `SELECT ARRAY(
-		SELECT s.name FROM satellites s
-		JOIN satellite_status ss ON ss.satellite_id = s.id
-		JOIN satellite_inventory_reports i ON i.status_id = ss.id AND i.coverage = 'complete'
-		JOIN artifacts a ON a.id = ANY(ss.artifact_ids)
-		WHERE a.reference = $1 ORDER BY s.name
-	)`, image+"@"+digest.String()).Scan(pq.Array(&names))
+	for _, name := range []string{"edge-one", "edge-two"} {
+		report := latestInventoryReport(t, tx, name)
+		require.Equal(t, sql.NullString{String: "complete", Valid: true}, report.coverage)
+		require.Equal(t, []string{image + "@" + digest.String()}, report.refs)
+	}
+	require.NoError(t, firstStore.Delete(ctx, []store.Artifact{artifact}))
+	require.NoError(t, firstReporter.Execute(ctx))
+
+	report := latestInventoryReport(t, tx, "edge-one")
+	require.Equal(t, sql.NullString{String: "complete", Valid: true}, report.coverage)
+	require.Equal(t, []int32{}, report.ids)
+	require.Equal(t, sql.NullInt32{Valid: true}, report.imageCount)
+	require.Equal(t, []string{image + "@" + digest.String()}, latestInventoryReport(t, tx, "edge-two").refs)
+}
+
+type storedInventoryReport struct {
+	coverage   sql.NullString
+	imageCount sql.NullInt32
+	ids        []int32
+	refs       []string
+}
+
+func latestInventoryReport(t *testing.T, tx *sql.Tx, name string) storedInventoryReport {
+	t.Helper()
+	var report storedInventoryReport
+	err := tx.QueryRowContext(t.Context(), `
+		SELECT i.coverage, ss.image_count, ss.artifact_ids,
+		       ARRAY(SELECT reference FROM artifacts WHERE id = ANY(ss.artifact_ids))
+		FROM satellite_status ss JOIN satellites s ON s.id = ss.satellite_id
+		LEFT JOIN satellite_inventory_reports i ON i.status_id = ss.id
+		WHERE s.name = $1 ORDER BY ss.id DESC LIMIT 1`, name).
+		Scan(&report.coverage, &report.imageCount, pq.Array(&report.ids), pq.Array(&report.refs))
 	require.NoError(t, err)
-	require.Equal(t, []string{"edge-one", "edge-two"}, names)
+	return report
 }
 
 func inventoryTestDB(t *testing.T) *sql.Tx {

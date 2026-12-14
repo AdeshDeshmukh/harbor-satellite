@@ -53,16 +53,10 @@ func (s *OCIStore) Inventory(ctx context.Context, after string) (InventorySnapsh
 			continue
 		}
 
-		reference := root.reference
-		if _, suffix, hasDigest := strings.Cut(reference, "@"); hasDigest {
-			if suffix != root.descriptor.Digest.String() {
-				snapshot.Complete = false
-				continue
-			}
-		} else {
-			reference += "@" + root.descriptor.Digest.String()
-		}
-		if !inventory.ValidReference(reference) {
+		name, suffix, pinned := strings.Cut(root.reference, "@")
+		digestString := root.descriptor.Digest.String()
+		reference := name + "@" + digestString
+		if (pinned && suffix != digestString) || !inventory.ValidReference(reference) {
 			snapshot.Complete = false
 			continue
 		}
@@ -94,22 +88,26 @@ func (s *OCIStore) inventoryRoots(ctx context.Context, after string) ([]inventor
 	}
 	defer s.mu.RUnlock()
 
-	var tags []string
-	if err := s.store.Tags(ctx, "", func(page []string) error {
-		tags = append(tags, page...)
+	var refs []string
+	var complete bool
+	// The local OCI store supplies the full sorted list in one callback.
+	if err := s.store.Tags(ctx, "", func(tags []string) error {
+		count := min(len(tags), inventory.MaxImages)
+		complete = count == len(tags)
+		first := sort.Search(len(tags), func(i int) bool { return tags[i] > after })
+		end := min(first+count, len(tags))
+		refs = append(make([]string, 0, count), tags[first:end]...)
+		refs = append(refs, tags[:count-len(refs)]...)
 		return ctx.Err()
 	}); err != nil {
 		return nil, false, err
 	}
-	count := min(len(tags), inventory.MaxImages)
-	complete := len(tags) == count
-	first := sort.Search(len(tags), func(i int) bool { return tags[i] > after })
-	roots := make([]inventoryRoot, 0, count)
-	for offset := range count {
-		if err := ctx.Err(); err != nil {
+
+	roots := make([]inventoryRoot, 0, len(refs))
+	for _, ref := range refs {
+		if ctx.Err() != nil {
 			return roots, false, nil
 		}
-		ref := tags[(first+offset)%len(tags)]
 		desc, err := s.store.Resolve(ctx, ref)
 		if err != nil {
 			complete = false
